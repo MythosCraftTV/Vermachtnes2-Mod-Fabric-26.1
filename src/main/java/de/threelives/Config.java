@@ -20,8 +20,6 @@ public class Config {
     public int duellMaxProSpieler = 2;
     public int duellAnfrageSekunden = 60;
     public int duellCooldownSekunden = 0;
-    public int kopfgeldHerzAnzeigeSekunden = 5;
-    public boolean kopfgeldKillGibtLeben = false;
     public boolean kopfgeldPlatzhalter = false;
     public int voidBloeckeUnterWelt = 0;
     public String herzVoll = "\u2764";
