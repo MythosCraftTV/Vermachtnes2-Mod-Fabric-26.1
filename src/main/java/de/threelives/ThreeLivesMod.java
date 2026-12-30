@@ -16,8 +16,6 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.contents.objects.PlayerSprite;
-import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
-import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -67,6 +65,7 @@ public class ThreeLivesMod implements ModInitializer {
     final Map<UUID, UUID> duels = new HashMap<>();           // in beide Richtungen
     final Map<UUID, Long> duelCooldown = new HashMap<>();
     private final Set<UUID> finalizing = new HashSet<>();
+    private final Hud hud = new Hud();
     private final List<UUID> pendingKicks = new ArrayList<>();
     private boolean stopping;
     private int ticks;
@@ -129,6 +128,7 @@ public class ThreeLivesMod implements ModInitializer {
             e.lives = config.startLeben; // per /pardon entbannt
         }
         data.save();
+        hud.forget(player.getUUID()); // Tafel neu senden
     }
 
     boolean inCombat(UUID id) {
@@ -221,7 +221,7 @@ public class ThreeLivesMod implements ModInitializer {
         MinecraftServer server = victim.level().getServer();
         Data.Entry victimEntry = entry(id);
         boolean protectedByBounty = false;
-        if (info.winner() != null) {
+        if (info.winner() != null && !info.duel()) {
             Data.Entry winnerEntry = entry(info.winner());
             if (id.equals(winnerEntry.bounty)) {
                 winnerEntry.bounty = null;
@@ -243,14 +243,16 @@ public class ThreeLivesMod implements ModInitializer {
                 .replace("{sieger}", info.winnerName())), false);
     }
 
+    /** Kopfgeld erfuellt: ein echtes, dauerhaftes Leben. */
     private void rewardBounty(MinecraftServer server, UUID winner) {
-        if (config.kopfgeldKillGibtLeben) setLives(server, winner, entry(winner).lives + 1);
+        Data.Entry e = entry(winner);
+        if (e.lives <= 0) return;
+        setLives(server, winner, e.lives + 1);
         ServerPlayer p = server.getPlayerList().getPlayer(winner);
-        if (p == null) return;
-        p.connection.send(new ClientboundSetTitlesAnimationPacket(
-                10, config.kopfgeldHerzAnzeigeSekunden * 20, 10));
-        p.connection.send(new ClientboundSetTitleTextPacket(
-                Component.literal(config.herzVoll).withStyle(heartColor())));
+        if (p != null) {
+            p.sendSystemMessage(Component.literal("Kopfgeld erfuellt: +1 Herz!")
+                    .withStyle(ChatFormatting.GOLD));
+        }
     }
 
     /** Setzt die Leben, bei 0 Ban + Kick. */
@@ -308,6 +310,7 @@ public class ThreeLivesMod implements ModInitializer {
         revives.remove(id);
         challenges.remove(id);
         endDuel(id);
+        hud.forget(id);
     }
 
     private InteractionResult onUseEntity(Player player, Entity target) {
@@ -382,20 +385,22 @@ public class ThreeLivesMod implements ModInitializer {
         return Math.max(0, (millis + 999) / 1000);
     }
 
-    /** Die Actionbar hat nur eine Zeile: Kopf | Status | Herzen. */
+    /** Zeilen der Tafel: Kopfgeld, Status, Herzen. */
     private void showHud(MinecraftServer server, ServerPlayer player, long now) {
         UUID id = player.getUUID();
         Data.Entry e = entry(id);
-        MutableComponent line = Component.empty();
+        List<Component> lines = new ArrayList<>();
 
         if (e.bounty != null) {
             ServerPlayer target = server.getPlayerList().getPlayer(e.bounty);
             ResolvableProfile profile = target != null
                     ? ResolvableProfile.createResolved(target.getGameProfile())
                     : ResolvableProfile.createUnresolved(e.bountyName);
-            line.append(Component.object(new PlayerSprite(profile, true))).append("  ");
+            lines.add(Component.literal("Kopfgeld: ")
+                    .append(Component.object(new PlayerSprite(profile, true)))
+                    .append(" " + e.bountyName));
         } else if (config.kopfgeldPlatzhalter) {
-            line.append(Component.literal("[?]").withStyle(ChatFormatting.DARK_GRAY)).append("  ");
+            lines.add(Component.literal("Kopfgeld: ?").withStyle(ChatFormatting.DARK_GRAY));
         }
 
         Downed d = downed.get(id);
@@ -404,14 +409,16 @@ public class ThreeLivesMod implements ModInitializer {
         if (d != null) status = "<Am Boden - " + seconds(d.until() - now) + " sec>";
         else if (r != null) status = "<Wiederbeleben - " + seconds(r.start + config.reviveSekunden * 1000L - now) + " sec>";
         else if (inCombat(id)) status = "<Im Kampf - " + seconds(combat.get(id).until() - now) + " sec>";
-        if (status != null) line.append(Component.literal(status).withStyle(ChatFormatting.RED)).append("  ");
+        if (status != null) lines.add(Component.literal(status).withStyle(ChatFormatting.RED));
 
+        MutableComponent hearts = Component.empty();
         for (int i = 0; i < Math.max(config.startLeben, e.lives); i++) {
-            if (i > 0) line.append(" ");
-            line.append(i < e.lives
-                    ? Component.literal(config.herzVoll).withStyle(heartColor())
-                    : Component.literal(config.herzLeer).withStyle(ChatFormatting.DARK_GRAY));
+            if (i > 0) hearts.append(" ");
+            ChatFormatting color = i >= e.lives ? ChatFormatting.DARK_GRAY
+                    : i >= config.startLeben ? ChatFormatting.GOLD : heartColor();
+            hearts.append(Component.literal(i < e.lives ? config.herzVoll : config.herzLeer).withStyle(color));
         }
-        player.sendOverlayMessage(line);
+        lines.add(hearts);
+        hud.update(player, lines);
     }
 }
